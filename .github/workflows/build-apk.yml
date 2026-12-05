@@ -4,25 +4,22 @@ name: Build Vinz Laporan APK
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
   build:
-    name: Build Android APK
+    name: Build Vinz Laporan
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
 
-      - name: Setup Java 17
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -31,87 +28,84 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install Android SDK Packages
+      - name: Install Android SDK
         run: |
           yes | sdkmanager --licenses || true
           sdkmanager --install \
             "platform-tools" \
             "platforms;android-35" \
-            "build-tools;35.0.0"
+            "platforms;android-36" \
+            "build-tools;35.0.0" \
+            "build-tools;36.0.0"
 
-      - name: Extract ZIP Projects
+      - name: Extract ZIP
         shell: bash
         run: |
           set -e
           mkdir -p extracted
 
+          find . -maxdepth 3 -type f -iname "*.zip" \
+            -not -path "./extracted/*" \
+            -print0 |
           while IFS= read -r -d '' ZIP; do
-            echo "Extracting: $ZIP"
+            echo "Extracting $ZIP"
             unzip -oq "$ZIP" -d extracted
-          done < <(find . -maxdepth 3 -type f -iname "*.zip" \
-            -not -path "./extracted/*" -print0)
+          done
 
-      - name: Locate Android Project
+      - name: Find Android Project
         id: project
         shell: bash
         run: |
           set -e
 
-          FILE=""
+          PROJECT=""
 
-          for ROOT in extracted .; do
-            FILE=$(find "$ROOT" -type f \
+          while IFS= read -r -d '' FILE; do
+            DIR=$(dirname "$FILE")
+
+            if [ -f "$DIR/gradlew" ] &&
+               [ -f "$DIR/gradle/wrapper/gradle-wrapper.properties" ]; then
+              PROJECT=$(realpath "$DIR")
+              break
+            fi
+          done < <(
+            find . -type f \
               \( -name settings.gradle -o -name settings.gradle.kts \) \
               -not -path "*/.gradle/*" \
               -not -path "*/build/*" \
-              2>/dev/null | head -n 1 || true)
+              -print0
+          )
 
-            if [ -n "$FILE" ]; then
-              break
-            fi
-          done
-
-          if [ -z "$FILE" ]; then
-            echo "Android project tidak ditemukan!"
+          if [ -z "$PROJECT" ]; then
+            echo "Project atau Gradle Wrapper tidak ditemukan!"
+            echo "Pastikan ZIP berisi gradlew dan gradle/wrapper."
             find . -maxdepth 5 -type f | head -n 150
             exit 1
           fi
 
-          DIR=$(dirname "$FILE")
-          DIR=$(realpath "$DIR")
+          echo "dir=$PROJECT" >> "$GITHUB_OUTPUT"
+          echo "Project ditemukan: $PROJECT"
 
-          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
-          echo "Project ditemukan: $DIR"
-          ls -la "$DIR"
+          echo "Gradle configuration:"
+          cat "$PROJECT/gradle/wrapper/gradle-wrapper.properties"
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Verify Gradle Version
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          set -e
+          chmod +x gradlew
+          ./gradlew --version
 
       - name: Build Debug APK
         working-directory: ${{ steps.project.outputs.dir }}
-        shell: bash
         run: |
           set -o pipefail
 
-          echo "Checking Gradle configuration..."
+          ./gradlew assembleDebug \
+            --no-daemon \
+            --stacktrace
 
-          if [ -f gradlew ]; then
-            chmod +x gradlew
-            ./gradlew --version
-            ./gradlew assembleDebug \
-              --no-daemon \
-              --stacktrace \
-              --info
-          else
-            echo "Gradle Wrapper tidak ditemukan."
-            gradle --version
-            gradle assembleDebug \
-              --no-daemon \
-              --stacktrace \
-              --info
-          fi
-
-      - name: Collect APK
+      - name: Prepare APK
         if: success()
         shell: bash
         run: |
@@ -129,11 +123,9 @@ jobs:
           fi
 
           cp "$APK" apk-output/Vinz-Laporan.apk
-
-          echo "APK berhasil ditemukan!"
           ls -lh apk-output/
 
-      - name: Upload APK Artifact
+      - name: Upload APK
         if: success()
         uses: actions/upload-artifact@v4
         with:
@@ -141,9 +133,3 @@ jobs:
           path: apk-output/Vinz-Laporan.apk
           if-no-files-found: error
           retention-days: 30
-
-      - name: Show Build Failure
-        if: failure()
-        run: |
-          echo "BUILD GAGAL!"
-          echo "Periksa bagian What went wrong pada log Build Debug APK."
